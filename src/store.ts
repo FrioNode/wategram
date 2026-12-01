@@ -51,6 +51,21 @@ try {
   console.log("[wategram] map.json unreadable, starting fresh:", (e as Error).message);
 }
 
+let timer: ReturnType<typeof setTimeout> | null = null;
+function save(): void {
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => {
+    try {
+      fs.mkdirSync(DIR, { recursive: true });
+      const tmp = FILE + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+      fs.renameSync(tmp, FILE);
+    } catch (e) {
+      console.log("[wategram] map save failed:", (e as Error).message);
+    }
+  }, 300);
+}
+
 fs.mkdirSync(DIR, { recursive: true });
 const db = new DatabaseSync(DB_FILE);
 db.exec(`
@@ -86,21 +101,6 @@ try {
   }
 } catch (e) {
   console.log("[wategram] link migration failed:", (e as Error).message);
-}
-
-let timer: ReturnType<typeof setTimeout> | null = null;
-function save(): void {
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(() => {
-    try {
-      fs.mkdirSync(DIR, { recursive: true });
-      const tmp = FILE + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-      fs.renameSync(tmp, FILE);
-    } catch (e) {
-      console.log("[wategram] map save failed:", (e as Error).message);
-    }
-  }, 300);
 }
 
 export function resolveJid(jid: string): string {
