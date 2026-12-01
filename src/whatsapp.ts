@@ -38,6 +38,7 @@ export interface WaIncoming {
   text: string;
   kind: WaKind;
   unsupportedLabel: string | null;
+  quotedWaId: string | null;
   buffer: Buffer | null;
   mimetype: string | null;
   fileName: string | null;
@@ -74,6 +75,19 @@ function textOf(m: WAMessageContent | undefined): string {
     m.documentMessage?.caption ||
     ""
   );
+}
+
+function quotedWaIdOf(m: WAMessageContent | undefined): string | null {
+  if (!m) return null;
+  const ctx =
+    m.extendedTextMessage?.contextInfo ??
+    m.imageMessage?.contextInfo ??
+    m.videoMessage?.contextInfo ??
+    m.audioMessage?.contextInfo ??
+    m.documentMessage?.contextInfo ??
+    m.stickerMessage?.contextInfo ??
+    null;
+  return ctx?.stanzaId ?? null;
 }
 
 function classify(m: WAMessageContent | undefined): WaKind {
@@ -129,6 +143,20 @@ function senderLabel(args: { participant: string | null; participantAlt: string 
   if (number) return `+${number}`;
   if (lid) return `lid:${lid}`;
   return "";
+}
+
+// WA ids the bridge itself just sent from Telegram, so their upsert echo
+// is not bridged back as a duplicate. Entries live 2 minutes.
+const recentlySent = new Map<string, number>();
+function markSent(waId: string): void {
+  recentlySent.set(waId, Date.now());
+  const cutoff = Date.now() - 120_000;
+  for (const [id, t] of recentlySent) if (t < cutoff) recentlySent.delete(id);
+}
+async function sendAndTrack(p: Promise<WAMessage | undefined>): Promise<WAMessage | undefined> {
+  const sent = await p;
+  if (sent?.key.id) markSent(sent.key.id);
+  return sent;
 }
 
 export async function startWhatsApp(args: {
@@ -220,7 +248,10 @@ export async function startWhatsApp(args: {
     if (update.type !== "notify") return;
     for (const msg of update.messages) {
       try {
-        if (!msg.message || msg.key.fromMe) continue;
+        if (!msg.message) continue;
+        // Own messages are bridged too, so replies to them can be tagged.
+        // Only skip echoes of messages the bridge itself just sent from Telegram.
+        if (msg.key.fromMe && msg.key.id && recentlySent.has(msg.key.id)) continue;
         const rawJid = msg.key.remoteJid;
         if (!rawJid) continue;
         const jid = jidNormalizedUser(rawJid);
@@ -250,7 +281,7 @@ export async function startWhatsApp(args: {
           senderName: isGroup
             ? senderLabel({ participant, participantAlt, pushName: msg.pushName })
             : "",
-          name, text: textOf(m), kind,
+          name, text: textOf(m), kind, quotedWaId: quotedWaIdOf(m),
           unsupportedLabel: UNSUPPORTED_LABEL[kind] ?? null,
           buffer: null, mimetype: null, fileName: null,
           stub,
@@ -286,17 +317,17 @@ export async function startWhatsApp(args: {
 
   async function sendText(jid: string, text: string, quotedStub?: WAMessage | null): Promise<WAMessage | undefined> {
     const opts = quotedStub ? { quoted: quotedStub } : {};
-    return sock.sendMessage(jid, { text }, opts);
+    return sendAndTrack(sock.sendMessage(jid, { text }, opts));
   }
 
   async function sendMedia(jid: string, media: WaSendMedia): Promise<WAMessage | undefined> {
     const opts = media.quotedStub ? { quoted: media.quotedStub } : {};
-    if (media.kind === "photo") return sock.sendMessage(jid, { image: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts);
-    if (media.kind === "video") return sock.sendMessage(jid, { video: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts);
-    if (media.kind === "voice") return sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/ogg; codecs=opus", ptt: true }, opts);
-    if (media.kind === "audio") return sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/mpeg" }, opts);
-    if (media.kind === "sticker") return sock.sendMessage(jid, { sticker: media.buffer }, opts);
-    return sock.sendMessage(jid, { document: media.buffer, mimetype: media.mimetype || "application/octet-stream", fileName: media.fileName || "file", caption: media.caption || undefined }, opts);
+    if (media.kind === "photo") return sendAndTrack(sock.sendMessage(jid, { image: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts));
+    if (media.kind === "video") return sendAndTrack(sock.sendMessage(jid, { video: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts));
+    if (media.kind === "voice") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/ogg; codecs=opus", ptt: true }, opts));
+    if (media.kind === "audio") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/mpeg" }, opts));
+    if (media.kind === "sticker") return sendAndTrack(sock.sendMessage(jid, { sticker: media.buffer }, opts));
+    return sendAndTrack(sock.sendMessage(jid, { document: media.buffer, mimetype: media.mimetype || "application/octet-stream", fileName: media.fileName || "file", caption: media.caption || undefined }, opts));
   }
 
   return { sock, sendText, sendMedia };

@@ -183,3 +183,11 @@ export function quotedStubForTg(tgMsgId: number): WAMessage | null {
     return null;
   }
 }
+
+// Telegram message id for a bridged WhatsApp message id, via the indexed wa_id column.
+export function tgMsgIdForWa(waId: string): number | null {
+  const row = db.prepare("SELECT tg_msg_id FROM links WHERE wa_id = ?").get(waId) as { tg_msg_id?: unknown } | undefined;
+  if (!row || typeof row.tg_msg_id !== "string" || !row.tg_msg_id) return null;
+  const n = Number(row.tg_msg_id);
+  return Number.isFinite(n) ? n : null;
+}

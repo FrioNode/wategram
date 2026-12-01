@@ -228,23 +228,23 @@ export async function startTelegram(args: {
   }
 
   // Each sender returns the sent Telegram message (for id mapping).
-  async function sendText(threadId: number, text: string) {
-    return bot.api.sendMessage(groupId, text, { message_thread_id: threadId });
+  async function sendText(threadId: number, text: string, replyTo?: number | null) {
+    return bot.api.sendMessage(groupId, text, { message_thread_id: threadId, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
-  async function sendPhoto(threadId: number, buffer: Buffer, caption: string) {
-    return bot.api.sendPhoto(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  async function sendPhoto(threadId: number, buffer: Buffer, caption: string, replyTo?: number | null) {
+    return bot.api.sendPhoto(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
-  async function sendVideo(threadId: number, buffer: Buffer, caption: string) {
-    return bot.api.sendVideo(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  async function sendVideo(threadId: number, buffer: Buffer, caption: string, replyTo?: number | null) {
+    return bot.api.sendVideo(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
-  async function sendVoice(threadId: number, buffer: Buffer, caption: string) {
-    return bot.api.sendVoice(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  async function sendVoice(threadId: number, buffer: Buffer, caption: string, replyTo?: number | null) {
+    return bot.api.sendVoice(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
-  async function sendDocument(threadId: number, buffer: Buffer, fileName: string, caption: string) {
-    return bot.api.sendDocument(groupId, new InputFile(buffer, fileName), { message_thread_id: threadId, caption: caption || undefined });
+  async function sendDocument(threadId: number, buffer: Buffer, fileName: string, caption: string, replyTo?: number | null) {
+    return bot.api.sendDocument(groupId, new InputFile(buffer, fileName), { message_thread_id: threadId, caption: caption || undefined, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
-  async function sendSticker(threadId: number, buffer: Buffer) {
-    return bot.api.sendSticker(groupId, new InputFile(buffer), { message_thread_id: threadId });
+  async function sendSticker(threadId: number, buffer: Buffer, replyTo?: number | null) {
+    return bot.api.sendSticker(groupId, new InputFile(buffer), { message_thread_id: threadId, reply_parameters: replyTo ? { message_id: replyTo } : undefined });
   }
 
   return { bot, ensureTopic, alertTopicRights, sendText, sendPhoto, sendVideo, sendVoice, sendDocument, sendSticker, verifyMembership };

@@ -59,30 +59,31 @@ async function main(): Promise<void> {
           return;
         }
       }
+      const replyTo = m.quotedWaId ? store.tgMsgIdForWa(m.quotedWaId) : null;
       const prefix = m.isGroup && m.senderName ? `${m.senderName}: ` : "";
       let sent: { message_id: number } | null = null;
       try {
         if (m.kind === "text") {
-          sent = await tg.sendText(threadId, prefix + m.text);
+          sent = await tg.sendText(threadId, prefix + m.text, replyTo);
         } else if (m.kind === "image") {
-          sent = await tg.sendPhoto(threadId, m.buffer as Buffer, prefix + (m.text || ""));
+          sent = await tg.sendPhoto(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
         } else if (m.kind === "video") {
-          sent = await tg.sendVideo(threadId, m.buffer as Buffer, prefix + (m.text || ""));
+          sent = await tg.sendVideo(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
         } else if (m.kind === "voice") {
-          sent = await tg.sendVoice(threadId, m.buffer as Buffer, prefix + (m.text || ""));
+          sent = await tg.sendVoice(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
         } else if (m.kind === "audio" || m.kind === "document") {
-          sent = await tg.sendDocument(threadId, m.buffer as Buffer, m.fileName ?? "file", prefix + (m.text || ""));
+          sent = await tg.sendDocument(threadId, m.buffer as Buffer, m.fileName ?? "file", prefix + (m.text || ""), replyTo);
         } else if (m.kind === "sticker") {
           try {
-            sent = await tg.sendSticker(threadId, m.buffer as Buffer);
+            sent = await tg.sendSticker(threadId, m.buffer as Buffer, replyTo);
           } catch {
-            sent = await tg.sendDocument(threadId, m.buffer as Buffer, "sticker.webp", prefix + "Sticker");
+            sent = await tg.sendDocument(threadId, m.buffer as Buffer, "sticker.webp", prefix + "Sticker", replyTo);
           }
         } else {
           // Calls, Status, polls, contacts, locations, disappearing... — his call:
           // don't bridge them, just say open WhatsApp.
           const label = m.unsupportedLabel || "Message";
-          sent = await tg.sendText(threadId, `📲 ${label} from ${m.isGroup && m.senderName ? m.senderName : m.name} — open WhatsApp to view it.`);
+          sent = await tg.sendText(threadId, `📲 ${label} from ${m.isGroup && m.senderName ? m.senderName : m.name} — open WhatsApp to view it.`, replyTo);
         }
       } catch (e) {
         // Topic deleted in Telegram? Drop the mapping so it recreates next time.
