@@ -254,7 +254,13 @@ export async function startWhatsApp(args: {
         };
         if (["image", "video", "audio", "voice", "document", "sticker"].includes(kind)) {
           try {
-            out.buffer = await downloadMediaMessage(msg, "buffer", {});
+            // Same pattern Luna uses (bloom/base/utils.js): pass a reupload
+            // request so Baileys can ask the sender to re-upload media that
+            // has expired on WhatsApp servers (410/404) instead of failing.
+            out.buffer = await downloadMediaMessage(msg, "buffer", {}, {
+              logger: pino({ level: "silent" }),
+              reuploadRequest: sock.updateMediaMessage,
+            });
             out.mimetype =
               (m.imageMessage?.mimetype || m.videoMessage?.mimetype ||
               m.audioMessage?.mimetype || m.documentMessage?.mimetype ||
