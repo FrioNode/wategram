@@ -16,6 +16,11 @@ import NodeCache from "node-cache";
 import pino from "pino";
 import qrCode from "qrcode-terminal";
 import * as path from "path";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 
 const AUTH_DIR = path.join(__dirname, "..", "auth");
 const retryCache = new NodeCache({ stdTTL: 60 * 5, checkperiod: 60, useClones: false, maxKeys: 10000 });
@@ -157,6 +162,62 @@ async function sendAndTrack(p: Promise<WAMessage | undefined>): Promise<WAMessag
   const sent = await p;
   if (sent?.key.id) markSent(sent.key.id);
   return sent;
+}
+
+// Telegram stickers come in three shapes and WhatsApp only takes webp
+// (512x512, static under 100KB, animated under 500KB), so normalize
+// before sending. Any failure falls back to the original buffer.
+type StickerSource = "webp" | "webm" | "tgs" | "unknown";
+function stickerSource(buf: Buffer): StickerSource {
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "webp";
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "webm";
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return "tgs";
+  if (buf.length > 0 && buf[0] === 0x7b) return "tgs";
+  return "unknown";
+}
+async function ffmpegToWebp(input: string, output: string, quality: number): Promise<void> {
+  await execFileAsync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-y", "-i", input,
+    "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=15",
+    "-c:v", "libwebp_anim", "-loop", "0", "-pix_fmt", "yuva420p",
+    "-q:v", String(quality), "-an", "-t", "3", output,
+  ], { timeout: 30000 });
+}
+export async function convertSticker(buf: Buffer, log: (...a: unknown[]) => void): Promise<Buffer> {
+  const kind = stickerSource(buf);
+  if (kind === "unknown") {
+    log("sticker: unrecognized format, passing through unchanged");
+    return buf;
+  }
+  const animated = kind !== "webp" || buf.includes(Buffer.from("ANIM", "ascii"));
+  const cap = animated ? 500_000 : 100_000;
+  const dir = await mkdtemp(path.join(tmpdir(), "wategram-sticker-"));
+  try {
+    const input = path.join(dir, kind === "webp" ? "in.webp" : kind === "webm" ? "in.webm" : "in.tgs");
+    const output = path.join(dir, "out.webp");
+    await writeFile(input, buf);
+    let source = input;
+    if (kind === "tgs") {
+      const gif = path.join(dir, "out.gif");
+      await execFileAsync("python3", [path.join(__dirname, "..", "scripts", "tgs-to-gif.py"), input, gif], { timeout: 60000 });
+      source = gif;
+    }
+    for (const quality of [75, 60, 45, 30]) {
+      await ffmpegToWebp(source, output, quality);
+      const size = (await stat(output)).size;
+      if (size <= cap) {
+        log(`sticker: converted ${kind} -> webp 512x512 q${quality} (${size} bytes)`);
+        return readFile(output);
+      }
+    }
+    log(`sticker: converted ${kind} but still over ${cap} bytes at lowest quality, sending smallest`);
+    return readFile(output);
+  } catch (e) {
+    log(`sticker: conversion failed (${(e as Error)?.message || String(e)}), passing through unchanged`);
+    return buf;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 type WaSenders = {
@@ -332,7 +393,10 @@ export async function startWhatsApp(args: {
     if (media.kind === "video") return sendAndTrack(sock.sendMessage(jid, { video: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts));
     if (media.kind === "voice") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/ogg; codecs=opus", ptt: true }, opts));
     if (media.kind === "audio") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/mpeg" }, opts));
-    if (media.kind === "sticker") return sendAndTrack(sock.sendMessage(jid, { sticker: media.buffer }, opts));
+    if (media.kind === "sticker") {
+      const normalized = await convertSticker(media.buffer, log);
+      return sendAndTrack(sock.sendMessage(jid, { sticker: normalized }, opts));
+    }
     if (media.kind === "gif") return sendAndTrack(sock.sendMessage(jid, { video: media.buffer, gifPlayback: true, caption: media.caption || undefined, mimetype: media.mimetype ?? "video/mp4" }, opts));
     return sendAndTrack(sock.sendMessage(jid, { document: media.buffer, mimetype: media.mimetype || "application/octet-stream", fileName: media.fileName || "file", caption: media.caption || undefined }, opts));
   }
