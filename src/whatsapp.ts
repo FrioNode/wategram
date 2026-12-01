@@ -50,6 +50,12 @@ export interface WaIncoming {
   stub: WAMessage;
 }
 
+export interface WaGroupEvent {
+  jid: string;
+  name: string;
+  text: string;
+}
+
 export type WaSendKind = "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "gif";
 
 export interface WaSendMedia {
@@ -93,6 +99,27 @@ function quotedWaIdOf(m: WAMessageContent | undefined): string | null {
     m.stickerMessage?.contextInfo ??
     null;
   return ctx?.stanzaId ?? null;
+}
+
+function jidLabel(jid: string | undefined | null, notify?: string | null): string {
+  if (notify) return notify;
+  const number = jid ? phoneFromJid(jid) : null;
+  if (number) return `+${number}`;
+  const lid = jid ? lidFromJid(jid) : null;
+  if (lid) return `lid:${lid}`;
+  return jid ?? "";
+}
+
+// System noise: security-code changes, deletions, key distributions.
+// These carry a protocol message but no user content, so drop them
+// silently instead of posting an "open WhatsApp" notice for each one.
+// A real message can carry a sender key alongside its content, so only
+// skip when there is no user content at all.
+function isSystemNoise(m: WAMessageContent | undefined): boolean {
+  if (!m) return true;
+  const hasProtocol = !!(m.protocolMessage || (m as { senderKeyDistributionMessage?: unknown }).senderKeyDistributionMessage);
+  if (!hasProtocol) return false;
+  return !(m.conversation || m.extendedTextMessage || m.imageMessage || m.videoMessage || m.audioMessage || m.documentMessage || m.stickerMessage || m.contactMessage || m.contactsArrayMessage || m.locationMessage || m.liveLocationMessage || m.pollCreationMessage || m.pollUpdateMessage || m.reactionMessage);
 }
 
 function classify(m: WAMessageContent | undefined): WaKind {
@@ -230,8 +257,9 @@ export async function startWhatsApp(args: {
   log: (...a: unknown[]) => void;
   onMessage: (m: WaIncoming) => void;
   onOpen?: (sock: WASocket) => void;
+  onGroupEvent?: (ev: WaGroupEvent) => void;
 }): Promise<{ sock: WASocket; sendText: (jid: string, text: string, quotedStub?: WAMessage | null) => Promise<WAMessage | undefined>; sendMedia: (jid: string, media: WaSendMedia) => Promise<WAMessage | undefined> }> {
-  const { log, onMessage, onOpen } = args;
+  const { log, onMessage, onOpen, onGroupEvent } = args;
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   // WhatsApp rejects a stale Web client version with 405. The version from
   // fetchLatestBaileysVersion trails the live one (it only tracks the
@@ -291,13 +319,55 @@ export async function startWhatsApp(args: {
       }
       log(`WhatsApp closed (code ${code}), reconnecting in 5s...`);
       setTimeout(() => {
-        startWhatsApp({ log, onMessage, onOpen }).catch((e: unknown) => {
+        startWhatsApp({ log, onMessage, onOpen, onGroupEvent }).catch((e: unknown) => {
           log("Reconnect failed: " + ((e as Error)?.message || String(e)));
           process.exit(1);
         });
       }, 5000);
     }
   });
+
+  if (onGroupEvent) {
+    sock.ev.on("group-participants.update", async (update) => {
+      try {
+        const jid = jidNormalizedUser(update.id);
+        const name = await groupSubject(jid);
+        const lines: string[] = [];
+        for (const p of update.participants) {
+          const who = jidLabel(p.id, p.notify);
+          const by = update.author && update.author !== p.id ? jidLabel(update.author) : null;
+          if (update.action === "add") lines.push(by ? `👋 ${who} was added by ${by}` : `👋 ${who} joined`);
+          else if (update.action === "remove") lines.push(by ? `👋 ${who} was removed by ${by}` : `👋 ${who} left`);
+          else if (update.action === "promote") lines.push(`⭐ ${who} is now an admin`);
+          else if (update.action === "demote") lines.push(`⭐ ${who} is no longer an admin`);
+        }
+        if (lines.length) onGroupEvent({ jid, name, text: lines.join("\n") });
+      } catch (e) {
+        log("group-participants.update error: " + ((e as Error)?.message || String(e)));
+      }
+    });
+    sock.ev.on("groups.update", async (updates) => {
+      try {
+        for (const u of updates) {
+          const jid = jidNormalizedUser(u.id);
+          const lines: string[] = [];
+          if (u.subject !== undefined) {
+            const old = groupNameCache.get(jid);
+            if (old !== undefined && u.subject !== old) lines.push(`✏️ Group name changed to "${u.subject}"`);
+            groupNameCache.set(jid, u.subject || jid);
+          }
+          if (u.desc !== undefined) lines.push(u.desc ? `📝 Description changed to: ${u.desc}` : "📝 Description removed");
+          if (u.announce !== undefined) lines.push(u.announce ? "🔒 Group closed — only admins can send" : "🔓 Group opened — everyone can send");
+          if (lines.length) {
+            const name = u.subject ?? (await groupSubject(jid));
+            onGroupEvent({ jid, name, text: lines.join("\n") });
+          }
+        }
+      } catch (e) {
+        log("groups.update error: " + ((e as Error)?.message || String(e)));
+      }
+    });
+  }
 
   async function groupSubject(jid: string): Promise<string> {
     const cached = groupNameCache.get(jid);
@@ -334,6 +404,7 @@ export async function startWhatsApp(args: {
         // Reactions are not bridged: showing one on the Telegram message
         // would carry the bot tag, so the reactor would be unknown anyway.
         if (kind === "reaction") continue;
+        if (kind === "unsupported" && isSystemNoise(m)) continue;
         const isGroup = jid.endsWith("@g.us");
         const name = isGroup
           ? await groupSubject(jid)

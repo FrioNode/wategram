@@ -13,7 +13,7 @@ import dotenv from "dotenv";
 dotenv.config();
 import * as store from "./store";
 import { startWhatsApp } from "./whatsapp";
-import type { WaIncoming } from "./whatsapp";
+import type { WaIncoming, WaGroupEvent } from "./whatsapp";
 import { startTelegram } from "./telegram";
 import type { TgIncoming } from "./telegram";
 
@@ -36,7 +36,20 @@ async function main(): Promise<void> {
     log,
     onMessage: onWhatsAppMessage,
     onOpen: () => log("Bridge live: WhatsApp <-> Telegram topics."),
+    onGroupEvent: onWhatsAppGroupEvent,
   });
+
+  // ---- WhatsApp group events -> Telegram ----
+  async function onWhatsAppGroupEvent(ev: WaGroupEvent): Promise<void> {
+    try {
+      const threadId = store.jidToTopic(ev.jid);
+      if (!threadId) return; // no topic yet; the group gets one when its first message arrives
+      await tg.sendText(threadId, ev.text);
+      log(`WA group event -> TG topic ${threadId}: ${ev.text.split("\n")[0]}`);
+    } catch (e) {
+      log(`WA group event failed: ${(e as Error)?.message || String(e)}`);
+    }
+  }
 
   // ---- WhatsApp -> Telegram ----
   async function onWhatsAppMessage(m: WaIncoming): Promise<void> {
@@ -107,6 +120,11 @@ async function main(): Promise<void> {
         return;
       }
       const quoted = m.replyToTgMsgId ? store.quotedStubForTg(m.replyToTgMsgId) : null;
+      if (m.replyToTgMsgId) {
+        const qid = quoted ? quoted.key.id ?? "?" : "none";
+        const qchat = quoted ? quoted.key.remoteJid ?? "none" : "none";
+        log(`TG->WA reply topic ${m.threadId} -> ${jid}: replyToTg=${m.replyToTgMsgId} stub=${qid} stubChat=${qchat}${qchat !== "none" && qchat !== jid ? " MISMATCH" : ""}`);
+      }
       if (m.kind === "text") {
         await wa.sendText(jid, m.text, quoted);
       } else if (
