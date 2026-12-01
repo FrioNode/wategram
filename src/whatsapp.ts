@@ -233,6 +233,9 @@ export async function startWhatsApp(args: {
         remember(msg);
         const m = msg.message;
         const kind = classify(m);
+        // Reactions are not bridged: showing one on the Telegram message
+        // would carry the bot tag, so the reactor would be unknown anyway.
+        if (kind === "reaction") continue;
         const isGroup = jid.endsWith("@g.us");
         const name = isGroup
           ? await groupSubject(jid)
