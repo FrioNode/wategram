@@ -226,6 +226,10 @@ export async function startWhatsApp(args: {
         const jid = jidNormalizedUser(rawJid);
         const altJid = msg.key.remoteJidAlt ? jidNormalizedUser(msg.key.remoteJidAlt) : null;
         if (jid === "status@broadcast") continue;
+        // Channels (newsletters) are not bridged: they are mostly media,
+        // and WhatsApp sends no usable media key for channel posts, so their
+        // media cannot be downloaded at all.
+        if (jid.endsWith("@newsletter")) continue;
         remember(msg);
         const m = msg.message;
         const kind = classify(m);
@@ -259,7 +263,7 @@ export async function startWhatsApp(args: {
               (m.documentMessage?.fileName ||
               (kind === "image" ? "image.jpg" : kind === "video" ? "video.mp4" : kind === "sticker" ? "sticker.webp" : null)) ?? null;
           } catch (e) {
-            log(`Media download failed for ${msg.key.id}: ${(e as Error)?.message || String(e)}`);
+            log(`Media download failed for ${msg.key.id} in ${jid}: ${(e as Error)?.message || String(e)}`);
             out.kind = "unsupported";
             out.unsupportedLabel = "Media (download failed)";
           }
