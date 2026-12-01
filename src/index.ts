@@ -51,7 +51,11 @@ async function main(): Promise<void> {
           store.setTopic(canonical, threadId, m.name);
           log(`New topic for ${m.name} (${canonical}) -> ${threadId}`);
         } catch (e) {
-          log(`Cannot create topic for ${m.name}: ${(e as Error)?.message || String(e)} (is the bot admin? are Topics on?)`);
+          const msg = (e as Error)?.message || String(e);
+          log(`Cannot create topic for ${m.name}: ${msg} (is the bot admin? are Topics on?)`);
+          if (msg.includes("not enough rights")) {
+            await tg.alertTopicRights(m.name);
+          }
           return;
         }
       }

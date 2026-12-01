@@ -192,6 +192,22 @@ export async function startTelegram(args: {
     return topic.message_thread_id;
   }
 
+  // One alert per chat (per run) when the bot lacks the Manage Topics right,
+  // so the owner sees the fix in the group instead of only in the logs.
+  const rightsAlerted = new Set<string>();
+  async function alertTopicRights(name: string): Promise<void> {
+    if (rightsAlerted.has(name)) return;
+    rightsAlerted.add(name);
+    try {
+      await bot.api.sendMessage(
+        groupId,
+        `I cannot create a topic for ${name} - I need the Manage Topics admin right. Group settings -> Administrators -> @wategrambot -> turn on Manage Topics. The next message from that chat will come through.`,
+      );
+    } catch (e) {
+      log("Rights alert failed: " + ((e as Error)?.message || String(e)));
+    }
+  }
+
   // Each sender returns the sent Telegram message (for id mapping).
   async function sendText(threadId: number, text: string) {
     return bot.api.sendMessage(groupId, text, { message_thread_id: threadId });
@@ -212,5 +228,5 @@ export async function startTelegram(args: {
     return bot.api.sendSticker(groupId, new InputFile(buffer), { message_thread_id: threadId });
   }
 
-  return { bot, ensureTopic, sendText, sendPhoto, sendVideo, sendVoice, sendDocument, sendSticker, verifyMembership };
+  return { bot, ensureTopic, alertTopicRights, sendText, sendPhoto, sendVideo, sendVoice, sendDocument, sendSticker, verifyMembership };
 }
