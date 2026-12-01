@@ -1,0 +1,19 @@
+{
+  "name": "wategram",
+  "version": "0.1.0",
+  "description": "WhatsApp-to-Telegram bridge: live in Telegram, keep your WhatsApp number",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "check": "node --check index.js && node --check src/store.js && node --check src/whatsapp.js && node --check src/telegram.js"
+  },
+  "packageManager": "pnpm@12.23.0",
+  "dependencies": {
+    "baileys": "7.0.0-rc14",
+    "dotenv": "^16.5.0",
+    "node-cache": "^5.1.2",
+    "node-telegram-bot-api": "^0.66.0",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
