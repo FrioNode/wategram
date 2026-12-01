@@ -119,6 +119,25 @@ export async function startTelegram(args: {
         return;
       }
 
+      // Service messages (topic renamed/created/closed, pins, etc.) are not
+      // bridge traffic. Delete them silently so the topic stays clean; if
+      // deleting is impossible (no delete right), just ignore them — never
+      // complain about them.
+      const isService =
+        !!msg.forum_topic_created || !!msg.forum_topic_edited || !!msg.forum_topic_closed || !!msg.forum_topic_reopened ||
+        !!msg.pinned_message || !!msg.group_chat_created || !!msg.supergroup_chat_created || !!msg.channel_chat_created ||
+        !!msg.migrate_to_chat_id || !!msg.migrate_from_chat_id || !!msg.delete_chat_photo || !!msg.new_chat_photo ||
+        !!msg.new_chat_title || !!msg.message_auto_delete_timer_changed || !!msg.video_chat_started || !!msg.video_chat_ended ||
+        !!msg.video_chat_scheduled || !!msg.video_chat_participants_invited;
+      if (isService) {
+        try {
+          await ctx.api.deleteMessage(groupId, msg.message_id);
+        } catch {
+          // no delete right — ignore silently
+        }
+        return;
+      }
+
       if (String(ctx.chat.id) !== groupId) return;
       const threadId = msg.message_thread_id;
       if (!threadId) return; // only topic messages are bridge traffic
