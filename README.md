@@ -12,7 +12,7 @@ WhatsApp-to-Telegram bridge. Live in Telegram, keep your WhatsApp number.
 
 1. Talk to @BotFather, create a bot, copy the token.
 2. Create a private Telegram supergroup, turn on Topics (Group settings >
-   Topics), add the bot as admin.
+   Topics), add the bot as admin & give it manage topics permissions too.
 3. Get the group id (e.g. from @getmyid_bot, looks like `-100...`).
 4. `cp .env.example .env` and set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_GROUP_ID`.
    Optional `TG_OWNER_ID` = your Telegram user id.
@@ -23,7 +23,7 @@ WhatsApp-to-Telegram bridge. Live in Telegram, keep your WhatsApp number.
 
 `pnpm start` (or pm2: `pm2 start index.js --name wategram`).
 
-State: `auth/` = WhatsApp session (never commit), `data/map.json` =
+State: `auth/` = WhatsApp session (never commit), `data/wategram.db` =
 chat <-> topic + message-id mappings for replies/quotes.
 
 ## Notes
@@ -39,13 +39,13 @@ chat <-> topic + message-id mappings for replies/quotes.
   a topic freely, routing is unaffected. Delete a topic and it recreates
   on the next message from that chat.
 - One person can arrive as phone JID or LID; both forms alias to one
-  topic (`data/map.json` `aliases`).
+  topic (`data/wategram.db` `aliases`).
 - DM topic name: phone number first (`+number · pushName`), else `lid:…`.
   Group topic name: the group subject.
 
 ## Safety
 
-- Only Benson (TG id in `TG_OWNER_ID`) + the bot belong in the group.
+- Only Owner (TG id in `TG_OWNER_ID`) + the bot belong in the group.
   Any other join is banned immediately; membership is re-checked on boot
   and every 3 hours (count must be exactly 2, owner + bot present).
   Bot API cannot list members, so the checks are count-based.
