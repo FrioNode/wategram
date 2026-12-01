@@ -112,7 +112,7 @@ async function main(): Promise<void> {
       } else if (
         m.buffer &&
         (m.kind === "photo" || m.kind === "video" || m.kind === "voice" ||
-          m.kind === "audio" || m.kind === "document" || m.kind === "sticker")
+          m.kind === "audio" || m.kind === "document" || m.kind === "sticker" || m.kind === "gif")
       ) {
         await wa.sendMedia(jid, {
           kind: m.kind, buffer: m.buffer, mimetype: m.mimetype,

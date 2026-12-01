@@ -9,7 +9,7 @@
 import { Bot, InputFile } from "grammy";
 
 export type TgKind =
-  | "text" | "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "unsupported";
+  | "text" | "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "gif" | "unsupported";
 
 export interface TgIncoming {
   threadId: number;
@@ -164,6 +164,10 @@ export async function startTelegram(args: {
         fileId = msg.video.file_id;
         out.mimetype = msg.video.mime_type ?? null;
         out.fileName = msg.video.file_name ?? null;
+      } else if (msg.animation) {
+        out.kind = "gif";
+        fileId = msg.animation.file_id;
+        out.mimetype = msg.animation.mime_type ?? null;
       } else if (msg.voice) {
         out.kind = "voice";
         fileId = msg.voice.file_id;

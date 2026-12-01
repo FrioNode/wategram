@@ -45,7 +45,7 @@ export interface WaIncoming {
   stub: WAMessage;
 }
 
-export type WaSendKind = "photo" | "video" | "voice" | "audio" | "document" | "sticker";
+export type WaSendKind = "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "gif";
 
 export interface WaSendMedia {
   kind: WaSendKind;
@@ -333,6 +333,7 @@ export async function startWhatsApp(args: {
     if (media.kind === "voice") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/ogg; codecs=opus", ptt: true }, opts));
     if (media.kind === "audio") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/mpeg" }, opts));
     if (media.kind === "sticker") return sendAndTrack(sock.sendMessage(jid, { sticker: media.buffer }, opts));
+    if (media.kind === "gif") return sendAndTrack(sock.sendMessage(jid, { video: media.buffer, gifPlayback: true, caption: media.caption || undefined, mimetype: media.mimetype ?? "video/mp4" }, opts));
     return sendAndTrack(sock.sendMessage(jid, { document: media.buffer, mimetype: media.mimetype || "application/octet-stream", fileName: media.fileName || "file", caption: media.caption || undefined }, opts));
   }
 
