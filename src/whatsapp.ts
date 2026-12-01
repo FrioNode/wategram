@@ -4,6 +4,7 @@
 // Auth lives in ./auth/ (fresh QR login — Luna's heart/ was empty).
 import makeWASocket, {
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
   useMultiFileAuthState,
   makeCacheableSignalKeyStore,
@@ -137,13 +138,26 @@ export async function startWhatsApp(args: {
 }): Promise<{ sock: WASocket; sendText: (jid: string, text: string, quotedStub?: WAMessage | null) => Promise<WAMessage | undefined>; sendMedia: (jid: string, media: WaSendMedia) => Promise<WAMessage | undefined> }> {
   const { log, onMessage, onOpen } = args;
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version, isLatest } = await fetchLatestBaileysVersion();
-  log(`Baileys v${version.join(".")} (latest: ${isLatest})`);
+  // WhatsApp rejects a stale Web client version with 405. The version from
+  // fetchLatestBaileysVersion trails the live one (it only tracks the
+  // Baileys repo), so fetch the live version from WhatsApp Web itself
+  // first and only fall back to the repo version.
+  const waWeb = await fetchLatestWaWebVersion();
+  let version = waWeb.version;
+  if (waWeb.isLatest) {
+    log(`WA Web version v${version.join(".")} (latest)`);
+  } else {
+    const waWebError = (waWeb as { error?: unknown }).error;
+    log(`WA Web version not latest (error: ${String(waWebError ?? "none")}), trying Baileys version...`);
+    const baileysVer = await fetchLatestBaileysVersion();
+    version = baileysVer.version;
+    log(`Baileys version v${version.join(".")} (latest: ${baileysVer.isLatest})`);
+  }
 
   const sock = makeWASocket({
     version,
     logger: pino({ level: "silent" }),
-    browser: ["Wategram", "Chrome", "120.0.0.0"],
+    browser: ["Ubuntu", "Chrome", "120.0.0.0"],
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" }).child({})),
@@ -173,8 +187,9 @@ export async function startWhatsApp(args: {
       if (onOpen) onOpen(sock);
     }
     if (connection === "close") {
-      const err = lastDisconnect?.error as { output?: { statusCode?: number } } | undefined;
+      const err = lastDisconnect?.error as { output?: { statusCode?: number; payload?: { message?: string } }; message?: string; data?: unknown } | undefined;
       const code = err?.output?.statusCode;
+      log(`WhatsApp close detail: ${JSON.stringify({ msg: err?.message, payload: err?.output?.payload, data: err?.data ?? undefined }).slice(0, 600)}`);
       if (code === DisconnectReason.loggedOut) {
         log("Logged out of WhatsApp. Delete auth/ and restart to pair again.");
         process.exit(1);
