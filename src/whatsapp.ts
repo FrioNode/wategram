@@ -159,6 +159,12 @@ async function sendAndTrack(p: Promise<WAMessage | undefined>): Promise<WAMessag
   return sent;
 }
 
+type WaSenders = {
+  sendText: (jid: string, text: string, quotedStub?: WAMessage | null) => Promise<WAMessage | undefined>;
+  sendMedia: (jid: string, media: WaSendMedia) => Promise<WAMessage | undefined>;
+};
+let liveSenders: WaSenders | null = null;
+
 export async function startWhatsApp(args: {
   log: (...a: unknown[]) => void;
   onMessage: (m: WaIncoming) => void;
@@ -330,5 +336,18 @@ export async function startWhatsApp(args: {
     return sendAndTrack(sock.sendMessage(jid, { document: media.buffer, mimetype: media.mimetype || "application/octet-stream", fileName: media.fileName || "file", caption: media.caption || undefined }, opts));
   }
 
-  return { sock, sendText, sendMedia };
+  liveSenders = { sendText, sendMedia };
+  // Delegate to the live socket: after a reconnect the caller must send on
+  // the new socket, not the closed one it was first handed.
+  return {
+    sock,
+    sendText: (jid, text, quotedStub) => {
+      if (!liveSenders) throw new Error("WhatsApp not connected");
+      return liveSenders.sendText(jid, text, quotedStub);
+    },
+    sendMedia: (jid, media) => {
+      if (!liveSenders) throw new Error("WhatsApp not connected");
+      return liveSenders.sendMedia(jid, media);
+    },
+  };
 }
