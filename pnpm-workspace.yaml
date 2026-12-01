@@ -1,4 +1,5 @@
 allowBuilds:
   baileys: true
   protobufjs: true
+  esbuild: true
 blockExoticSubdeps: false

@@ -49,3 +49,10 @@ chat <-> topic + message-id mappings for replies/quotes.
   Any other join is banned immediately; membership is re-checked on boot
   and every 3 hours (count must be exactly 2, owner + bot present).
   Bot API cannot list members, so the checks are count-based.
+
+## Stack
+
+TypeScript, single project. WhatsApp via Baileys (`7.0.0-rc14`),
+Telegram via grammY (`1.48`). Run with `tsx src/index.ts`
+(`pnpm start`), typecheck with `tsc --noEmit` (`pnpm check`),
+compile with `tsc` (`pnpm build` → `dist/`).

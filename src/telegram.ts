@@ -1,0 +1,216 @@
+// Telegram side of wategram (grammY): one private supergroup, Topics on.
+// Each WhatsApp chat = one forum topic. Bot posts into the topic,
+// Benson types in the topic to reply. No labels, no flat mixed chat.
+//
+// Safety: ONLY Benson + the bot belong in this group. Any other join is
+// banned immediately, and a membership check runs on boot + every 3 hours.
+// (Bot API cannot list members, so the checks are count-based: the group
+// must have exactly 2 members, owner present, bot present.)
+import { Bot, InputFile } from "grammy";
+
+export type TgKind =
+  | "text" | "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "unsupported";
+
+export interface TgIncoming {
+  threadId: number;
+  tgMsgId: number;
+  replyToTgMsgId: number | null;
+  text: string;
+  kind: TgKind;
+  buffer: Buffer | null;
+  mimetype: string | null;
+  fileName: string | null;
+}
+
+function cleanTopicName(name: string): string {
+  return name.replace(/[\r\n]+/g, " ").trim().slice(0, 120) || "WhatsApp";
+}
+
+export async function startTelegram(args: {
+  log: (...a: unknown[]) => void;
+  token: string;
+  groupId: string;
+  ownerId: string;
+  onMessage: (m: TgIncoming) => void;
+}) {
+  const { log, token, groupId, ownerId, onMessage } = args;
+  const bot = new Bot(token);
+  bot.catch((err) => {
+    log("Telegram error: " + err.message);
+  });
+
+  const me = await bot.api.getMe();
+  const botId = me.id;
+  log(`Telegram bot @${me.username} (id ${me.id})`);
+
+  const guardOn = Boolean(ownerId);
+  if (!guardOn) log("WARNING: TG_OWNER_ID not set — membership guard is off, anyone added to the group stays.");
+  const isAllowed = (id: number): boolean =>
+    String(id) === String(botId) || (guardOn && String(id) === String(ownerId));
+
+  async function verifyMembership(reason: string): Promise<boolean> {
+    try {
+      const count = await bot.api.getChatMemberCount(groupId);
+      let ownerOk = false;
+      let botOk = false;
+      if (guardOn) {
+        try {
+          const m = await bot.api.getChatMember(groupId, Number(ownerId));
+          ownerOk = ["member", "administrator", "creator"].includes(m.status);
+        } catch { /* owner lookup failed — treated as absent */ }
+      }
+      try {
+        const m = await bot.api.getChatMember(groupId, botId);
+        botOk = ["member", "administrator"].includes(m.status);
+      } catch { /* bot lookup failed — treated as absent */ }
+      const ok = count === 2 && botOk && (!guardOn || ownerOk);
+      if (!ok) {
+        const alert = `⚠️ wategram membership check (${reason}): members=${count}, owner present=${ownerOk}, bot present=${botOk}. Only you + the bot should be in this group — check who the extra member is and remove them.`;
+        log(alert);
+        try {
+          await bot.api.sendMessage(groupId, alert);
+        } catch { /* alert send failed — log already has it */ }
+        return false;
+      }
+      log(`Membership check (${reason}): OK — 2 members (you + bot).`);
+      return true;
+    } catch (e) {
+      log(`Membership check (${reason}) failed: ${(e as Error)?.message || String(e)}`);
+      return false;
+    }
+  }
+
+  // Boot check, then a scan every 3 hours.
+  void verifyMembership("boot");
+  setInterval(() => {
+    void verifyMembership("3h scan");
+  }, 3 * 60 * 60 * 1000);
+
+  bot.on("message", async (ctx) => {
+    try {
+      const msg = ctx.message;
+      // Membership guard runs before any other filter: service messages
+      // about joins carry no topic and must never be treated as bridge traffic.
+      if (msg.new_chat_members?.length) {
+        for (const u of msg.new_chat_members) {
+          if (isAllowed(u.id)) {
+            log(`Member joined (allowed): ${u.username ?? u.id}`);
+            continue;
+          }
+          if (!guardOn) {
+            log(`Member joined (guard off, kept): ${u.username ?? u.id}`);
+            continue;
+          }
+          try {
+            await ctx.api.banChatMember(groupId, u.id);
+            log(`Removed intruder ${u.username ?? ""} (${u.id}) from wategram group`);
+            await ctx.api.sendMessage(groupId, `Removed ${u.first_name ?? u.id} — only you + the bot belong in this group.`);
+          } catch (e) {
+            log(`FAILED to remove ${u.id}: ${(e as Error)?.message || String(e)}`);
+            try {
+              await ctx.api.sendMessage(groupId, `⚠️ Someone joined (${u.first_name ?? u.id}) and I could not remove them — check the group now.`);
+            } catch { /* already logged */ }
+          }
+        }
+        return;
+      }
+      if (msg.left_chat_member) {
+        log(`Member left: ${msg.left_chat_member.username ?? msg.left_chat_member.id}`);
+        return;
+      }
+
+      if (String(ctx.chat.id) !== groupId) return;
+      const threadId = msg.message_thread_id;
+      if (!threadId) return; // only topic messages are bridge traffic
+      if (guardOn && String(ctx.from?.id) !== ownerId) return;
+      if (ctx.from?.is_bot) return;
+
+      const out: TgIncoming = {
+        threadId,
+        tgMsgId: msg.message_id,
+        replyToTgMsgId: msg.reply_to_message?.message_id ?? null,
+        text: msg.text ?? msg.caption ?? "",
+        kind: "text",
+        buffer: null,
+        mimetype: null,
+        fileName: null,
+      };
+
+      let fileId: string | null = null;
+      if (msg.photo?.length) {
+        out.kind = "photo";
+        fileId = msg.photo[msg.photo.length - 1].file_id;
+      } else if (msg.video) {
+        out.kind = "video";
+        fileId = msg.video.file_id;
+        out.mimetype = msg.video.mime_type ?? null;
+        out.fileName = msg.video.file_name ?? null;
+      } else if (msg.voice) {
+        out.kind = "voice";
+        fileId = msg.voice.file_id;
+        out.mimetype = msg.voice.mime_type ?? null;
+      } else if (msg.audio) {
+        out.kind = "audio";
+        fileId = msg.audio.file_id;
+        out.mimetype = msg.audio.mime_type ?? null;
+        out.fileName = msg.audio.file_name ?? null;
+      } else if (msg.sticker) {
+        out.kind = "sticker";
+        fileId = msg.sticker.file_id;
+      } else if (msg.document) {
+        out.kind = "document";
+        fileId = msg.document.file_id;
+        out.mimetype = msg.document.mime_type ?? null;
+        out.fileName = msg.document.file_name ?? null;
+      } else if (!msg.text && !msg.caption) {
+        out.kind = "unsupported";
+      }
+
+      if (fileId && out.kind !== "text") {
+        try {
+          const f = await ctx.api.getFile(fileId);
+          if (!f.file_path) throw new Error("Telegram gave no file path");
+          const res = await fetch(`https://api.telegram.org/file/bot${token}/${f.file_path}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          out.buffer = Buffer.from(await res.arrayBuffer());
+        } catch (e) {
+          log(`Telegram file download failed: ${(e as Error)?.message || String(e)}`);
+          out.kind = "unsupported";
+          out.buffer = null;
+        }
+      }
+      onMessage(out);
+    } catch (e) {
+      log("Telegram message error: " + ((e as Error)?.message || String(e)));
+    }
+  });
+
+  void bot.start();
+
+  async function ensureTopic(_jid: string, name: string): Promise<number> {
+    const topic = await bot.api.createForumTopic(groupId, cleanTopicName(name));
+    return topic.message_thread_id;
+  }
+
+  // Each sender returns the sent Telegram message (for id mapping).
+  async function sendText(threadId: number, text: string) {
+    return bot.api.sendMessage(groupId, text, { message_thread_id: threadId });
+  }
+  async function sendPhoto(threadId: number, buffer: Buffer, caption: string) {
+    return bot.api.sendPhoto(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  }
+  async function sendVideo(threadId: number, buffer: Buffer, caption: string) {
+    return bot.api.sendVideo(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  }
+  async function sendVoice(threadId: number, buffer: Buffer, caption: string) {
+    return bot.api.sendVoice(groupId, new InputFile(buffer), { message_thread_id: threadId, caption: caption || undefined });
+  }
+  async function sendDocument(threadId: number, buffer: Buffer, fileName: string, caption: string) {
+    return bot.api.sendDocument(groupId, new InputFile(buffer, fileName), { message_thread_id: threadId, caption: caption || undefined });
+  }
+  async function sendSticker(threadId: number, buffer: Buffer) {
+    return bot.api.sendSticker(groupId, new InputFile(buffer), { message_thread_id: threadId });
+  }
+
+  return { bot, ensureTopic, sendText, sendPhoto, sendVideo, sendVoice, sendDocument, sendSticker, verifyMembership };
+}

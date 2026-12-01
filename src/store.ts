@@ -6,26 +6,43 @@
 // Telegram changes nothing — the thread id stays linked to the same JID.
 // Aliases exist because one person can arrive as phone JID (@s.whatsapp.net)
 // or LID (@lid); both forms point at the same canonical JID and one topic.
-const fs = require("fs");
-const path = require("path");
+import * as fs from "fs";
+import * as path from "path";
+import type { WAMessage } from "baileys";
+
+export interface TgToWaEntry {
+  jid: string;
+  waId: string;
+  stub: WAMessage | null;
+}
+
+interface MapData {
+  topics: Record<string, number>;
+  names: Record<string, string>;
+  aliases: Record<string, string>;
+  tgToWa: Record<string, TgToWaEntry>;
+  waToTg: Record<string, string>;
+}
 
 const DIR = path.join(__dirname, "..", "data");
 const FILE = path.join(DIR, "map.json");
 
-function empty() {
+function empty(): MapData {
   return { topics: {}, names: {}, aliases: {}, tgToWa: {}, waToTg: {} };
 }
 
-let data = empty();
+let data: MapData = empty();
 try {
-  if (fs.existsSync(FILE)) data = { ...empty(), ...JSON.parse(fs.readFileSync(FILE, "utf8")) };
+  if (fs.existsSync(FILE)) {
+    data = { ...empty(), ...(JSON.parse(fs.readFileSync(FILE, "utf8")) as MapData) };
+  }
 } catch (e) {
-  console.log("[wategram] map.json unreadable, starting fresh:", e.message);
+  console.log("[wategram] map.json unreadable, starting fresh:", (e as Error).message);
 }
 
-let timer = null;
-function save() {
-  clearTimeout(timer);
+let timer: ReturnType<typeof setTimeout> | null = null;
+function save(): void {
+  if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     try {
       fs.mkdirSync(DIR, { recursive: true });
@@ -33,12 +50,12 @@ function save() {
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
       fs.renameSync(tmp, FILE);
     } catch (e) {
-      console.log("[wategram] map save failed:", e.message);
+      console.log("[wategram] map save failed:", (e as Error).message);
     }
   }, 300);
 }
 
-function resolveJid(jid) {
+export function resolveJid(jid: string): string {
   let cur = jid;
   for (let i = 0; i < 3; i++) {
     const next = data.aliases[cur];
@@ -47,42 +64,58 @@ function resolveJid(jid) {
   }
   return cur;
 }
-function addAlias(altJid, canonicalJid) {
-  if (!altJid || !canonicalJid || altJid === canonicalJid) return;
+
+export function addAlias(altJid: string | null, canonicalJid: string): void {
+  if (!altJid || altJid === canonicalJid) return;
   const canon = resolveJid(canonicalJid);
   if (data.aliases[altJid] !== canon) {
     data.aliases[altJid] = canon;
     save();
   }
 }
-function jidToTopic(jid) { return data.topics[resolveJid(jid)] || null; }
-function topicToJid(threadId) {
+
+export function jidToTopic(jid: string): number | null {
+  return data.topics[resolveJid(jid)] ?? null;
+}
+
+export function topicToJid(threadId: number): string | null {
   for (const [jid, t] of Object.entries(data.topics)) {
     if (String(t) === String(threadId)) return jid;
   }
   return null;
 }
-function setTopic(jid, threadId, name) {
+
+export function setTopic(jid: string, threadId: number, name: string): void {
   const canon = resolveJid(jid);
   data.topics[canon] = threadId;
   if (name) data.names[canon] = name;
   save();
 }
-function dropTopic(threadId) {
+
+export function dropTopic(threadId: number): void {
   for (const [jid, t] of Object.entries(data.topics)) {
     if (String(t) === String(threadId)) delete data.topics[jid];
   }
   save();
 }
-function nameFor(jid) { return data.names[resolveJid(jid)] || null; }
-function setName(jid, name) { if (name) { data.names[resolveJid(jid)] = name; save(); } }
+
+export function nameFor(jid: string): string | null {
+  return data.names[resolveJid(jid)] ?? null;
+}
+
+export function setName(jid: string, name: string): void {
+  if (name) {
+    data.names[resolveJid(jid)] = name;
+    save();
+  }
+}
 
 // Minimal quoted stub Baileys needs: { key, message }. Stored so a Telegram
 // reply to a bridged message can quote the original WhatsApp message.
-function linkMessages({ jid, waId, tgMsgId, stub }) {
-  const canon = resolveJid(jid);
-  if (tgMsgId) data.tgToWa[String(tgMsgId)] = { jid: canon, waId, stub: stub || null };
-  if (waId && tgMsgId) data.waToTg[waId] = String(tgMsgId);
+export function linkMessages(args: { jid: string; waId: string; tgMsgId: number; stub: WAMessage }): void {
+  const canon = resolveJid(args.jid);
+  data.tgToWa[String(args.tgMsgId)] = { jid: canon, waId: args.waId, stub: args.stub };
+  data.waToTg[args.waId] = String(args.tgMsgId);
   // Cap the reply maps so the file never grows forever.
   const tgKeys = Object.keys(data.tgToWa);
   if (tgKeys.length > 5000) {
@@ -90,9 +123,8 @@ function linkMessages({ jid, waId, tgMsgId, stub }) {
   }
   save();
 }
-function quotedStubForTg(tgMsgId) {
-  const e = data.tgToWa[String(tgMsgId)];
-  return e ? e.stub || null : null;
-}
 
-module.exports = { resolveJid, addAlias, jidToTopic, topicToJid, setTopic, dropTopic, nameFor, setName, linkMessages, quotedStubForTg };
+export function quotedStubForTg(tgMsgId: number): WAMessage | null {
+  const e = data.tgToWa[String(tgMsgId)];
+  return e ? e.stub : null;
+}
