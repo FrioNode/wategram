@@ -122,6 +122,23 @@ function isSystemNoise(m: WAMessageContent | undefined): boolean {
   return !(m.conversation || m.extendedTextMessage || m.imageMessage || m.videoMessage || m.audioMessage || m.documentMessage || m.stickerMessage || m.contactMessage || m.contactsArrayMessage || m.locationMessage || m.liveLocationMessage || m.pollCreationMessage || m.pollUpdateMessage || m.reactionMessage);
 }
 
+// WhatsApp drops replies that quote a full media proto: the server acks
+// the send but no client ever shows the message (seen 2026-12-01: a reply
+// to an image+caption vanished, replies to text arrive fine). Quote the
+// caption as plain text instead — text quotes are proven to arrive, and
+// the caption still shows as the quoted context. Text (and other simple
+// protos) pass through unchanged.
+function quoteForSend(stub: WAMessage | null | undefined): WAMessage | null {
+  if (!stub) return null;
+  const kind = classify(stub.message ?? undefined);
+  if (kind === "text" || kind === "contact" || kind === "location" || kind === "poll") return stub;
+  const label = textOf(stub.message ?? undefined) || (kind === "image" ? "[Photo]" : kind === "video" ? "[Video]" : kind === "audio" ? "[Audio]" : kind === "voice" ? "[Voice message]" : kind === "document" ? "[Document]" : kind === "sticker" ? "[Sticker]" : "[Message]");
+  return {
+    ...stub,
+    message: { extendedTextMessage: { text: label } },
+  };
+}
+
 function classify(m: WAMessageContent | undefined): WaKind {
   if (!m) return "unsupported";
   if (m.conversation || m.extendedTextMessage) return "text";
@@ -454,12 +471,16 @@ export async function startWhatsApp(args: {
   });
 
   async function sendText(jid: string, text: string, quotedStub?: WAMessage | null): Promise<WAMessage | undefined> {
-    const opts = quotedStub ? { quoted: quotedStub } : {};
+    const quoted = quoteForSend(quotedStub);
+    if (quotedStub && quoted !== quotedStub) log(`TG->WA quote sanitized (was ${classify(quotedStub.message ?? undefined)} -> text)`);
+    const opts = quoted ? { quoted } : {};
     return sendAndTrack(sock.sendMessage(jid, { text }, opts));
   }
 
   async function sendMedia(jid: string, media: WaSendMedia): Promise<WAMessage | undefined> {
-    const opts = media.quotedStub ? { quoted: media.quotedStub } : {};
+    const quoted = quoteForSend(media.quotedStub);
+    if (media.quotedStub && quoted !== media.quotedStub) log(`TG->WA quote sanitized (was ${classify(media.quotedStub.message ?? undefined)} -> text)`);
+    const opts = quoted ? { quoted } : {};
     if (media.kind === "photo") return sendAndTrack(sock.sendMessage(jid, { image: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts));
     if (media.kind === "video") return sendAndTrack(sock.sendMessage(jid, { video: media.buffer, caption: media.caption || undefined, mimetype: media.mimetype ?? undefined }, opts));
     if (media.kind === "voice") return sendAndTrack(sock.sendMessage(jid, { audio: media.buffer, mimetype: media.mimetype || "audio/ogg; codecs=opus", ptt: true }, opts));
