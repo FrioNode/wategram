@@ -1,6 +1,9 @@
 // Persistent mapping: WhatsApp chat <-> Telegram forum topic, message ids for replies.
-// File: data/map.json  { topics: {waJid: tgThreadId}, names: {waJid: name},
-//   aliases: {altJid: canonicalJid}, tgToWa: {tgMsgId: {jid, waId, stub}}, waToTg: {waId: tgMsgId} }
+// Topics/names/aliases live in data/map.json (small, one entry per chat).
+// Reply links (Telegram message <-> WhatsApp message + quoted stub) live in
+// data/wategram.db (SQLite, the built-in node:sqlite) — one row per bridged
+// message, indexed both ways, capped at 5000. A JSON file rewritten in full on
+// every message was the wrong shape for that.
 //
 // The key rule: mapping is by JID, NEVER by topic name. Renaming a topic in
 // Telegram changes nothing — the thread id stays linked to the same JID.
@@ -8,6 +11,7 @@
 // or LID (@lid); both forms point at the same canonical JID and one topic.
 import * as fs from "fs";
 import * as path from "path";
+import { DatabaseSync } from "node:sqlite";
 import type { WAMessage } from "baileys";
 
 export interface TgToWaEntry {
@@ -20,24 +24,68 @@ interface MapData {
   topics: Record<string, number>;
   names: Record<string, string>;
   aliases: Record<string, string>;
-  tgToWa: Record<string, TgToWaEntry>;
-  waToTg: Record<string, string>;
+}
+
+// Legacy shape: map.json used to also carry the reply maps. Any entries found
+// here are migrated into SQLite once, then dropped from the JSON.
+interface LegacyMapData extends MapData {
+  tgToWa?: Record<string, TgToWaEntry>;
+  waToTg?: Record<string, string>;
 }
 
 const DIR = path.join(__dirname, "..", "data");
 const FILE = path.join(DIR, "map.json");
+const DB_FILE = path.join(DIR, "wategram.db");
+const LINK_CAP = 5000;
 
 function empty(): MapData {
-  return { topics: {}, names: {}, aliases: {}, tgToWa: {}, waToTg: {} };
+  return { topics: {}, names: {}, aliases: {} };
 }
 
 let data: MapData = empty();
 try {
   if (fs.existsSync(FILE)) {
-    data = { ...empty(), ...(JSON.parse(fs.readFileSync(FILE, "utf8")) as MapData) };
+    data = { ...empty(), ...(JSON.parse(fs.readFileSync(FILE, "utf8")) as LegacyMapData) };
   }
 } catch (e) {
   console.log("[wategram] map.json unreadable, starting fresh:", (e as Error).message);
+}
+
+fs.mkdirSync(DIR, { recursive: true });
+const db = new DatabaseSync(DB_FILE);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS links (
+    tg_msg_id TEXT PRIMARY KEY,
+    jid TEXT NOT NULL,
+    wa_id TEXT NOT NULL,
+    stub TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_links_wa_id ON links (wa_id);
+`);
+
+// One-time migration: reply links that still live in map.json move to SQLite,
+// then the JSON is saved without them.
+try {
+  const legacy = data as LegacyMapData;
+  const old = legacy.tgToWa ?? {};
+  const keys = Object.keys(old);
+  if (keys.length > 0) {
+    const insert = db.prepare(
+      "INSERT OR REPLACE INTO links (tg_msg_id, jid, wa_id, stub, created_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    const now = Date.now();
+    for (const tgMsgId of keys) {
+      const e = old[tgMsgId];
+      insert.run(tgMsgId, e.jid, e.waId, e.stub ? JSON.stringify(e.stub) : null, now);
+    }
+    delete legacy.tgToWa;
+    delete legacy.waToTg;
+    console.log(`[wategram] migrated ${keys.length} reply links from map.json to SQLite`);
+    save();
+  }
+} catch (e) {
+  console.log("[wategram] link migration failed:", (e as Error).message);
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -114,17 +162,24 @@ export function setName(jid: string, name: string): void {
 // reply to a bridged message can quote the original WhatsApp message.
 export function linkMessages(args: { jid: string; waId: string; tgMsgId: number; stub: WAMessage }): void {
   const canon = resolveJid(args.jid);
-  data.tgToWa[String(args.tgMsgId)] = { jid: canon, waId: args.waId, stub: args.stub };
-  data.waToTg[args.waId] = String(args.tgMsgId);
-  // Cap the reply maps so the file never grows forever.
-  const tgKeys = Object.keys(data.tgToWa);
-  if (tgKeys.length > 5000) {
-    for (const k of tgKeys.slice(0, tgKeys.length - 5000)) delete data.tgToWa[k];
-  }
-  save();
+  db.prepare(
+    "INSERT OR REPLACE INTO links (tg_msg_id, jid, wa_id, stub, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(String(args.tgMsgId), canon, args.waId, JSON.stringify(args.stub), Date.now());
+  // Cap the reply links so the table never grows forever (oldest go first).
+  db.prepare(
+    "DELETE FROM links WHERE rowid NOT IN (SELECT rowid FROM links ORDER BY rowid DESC LIMIT ?)",
+  ).run(LINK_CAP);
 }
 
 export function quotedStubForTg(tgMsgId: number): WAMessage | null {
-  const e = data.tgToWa[String(tgMsgId)];
-  return e ? e.stub : null;
+  const row = db.prepare("SELECT stub FROM links WHERE tg_msg_id = ?").get(String(tgMsgId)) as
+    | { stub?: unknown }
+    | undefined;
+  const stub = row?.stub;
+  if (typeof stub !== "string" || !stub) return null;
+  try {
+    return JSON.parse(stub) as WAMessage;
+  } catch {
+    return null;
+  }
 }
