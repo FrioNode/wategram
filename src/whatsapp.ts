@@ -110,14 +110,15 @@ function jidLabel(jid: string | undefined | null, notify?: string | null): strin
   return jid ?? "";
 }
 
-// System noise: security-code changes, deletions, key distributions.
-// These carry a protocol message but no user content, so drop them
-// silently instead of posting an "open WhatsApp" notice for each one.
-// A real message can carry a sender key alongside its content, so only
-// skip when there is no user content at all.
+// System noise: security-code changes, deletions, key distributions,
+// message-history notices ("X sent Y message history").
+// These carry a protocol/system message but no user content, so drop
+// them silently instead of posting an "open WhatsApp" notice for each
+// one. A real message can carry a sender key alongside its content, so
+// only skip when there is no user content at all.
 function isSystemNoise(m: WAMessageContent | undefined): boolean {
   if (!m) return true;
-  const hasProtocol = !!(m.protocolMessage || (m as { senderKeyDistributionMessage?: unknown }).senderKeyDistributionMessage);
+  const hasProtocol = !!(m.protocolMessage || (m as { senderKeyDistributionMessage?: unknown }).senderKeyDistributionMessage || m.messageHistoryNotice);
   if (!hasProtocol) return false;
   return !(m.conversation || m.extendedTextMessage || m.imageMessage || m.videoMessage || m.audioMessage || m.documentMessage || m.stickerMessage || m.contactMessage || m.contactsArrayMessage || m.locationMessage || m.liveLocationMessage || m.pollCreationMessage || m.pollUpdateMessage || m.reactionMessage);
 }
