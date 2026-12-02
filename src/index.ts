@@ -125,14 +125,15 @@ async function main(): Promise<void> {
         const qchat = quoted ? quoted.key.remoteJid ?? "none" : "none";
         log(`TG->WA reply topic ${m.threadId} -> ${jid}: replyToTg=${m.replyToTgMsgId} stub=${qid} stubChat=${qchat}${qchat !== "none" && qchat !== jid ? " MISMATCH" : ""}`);
       }
+      let sent: Awaited<ReturnType<typeof wa.sendText>>;
       if (m.kind === "text") {
-        await wa.sendText(jid, m.text, quoted);
+        sent = await wa.sendText(jid, m.text, quoted);
       } else if (
         m.buffer &&
         (m.kind === "photo" || m.kind === "video" || m.kind === "voice" ||
           m.kind === "audio" || m.kind === "document" || m.kind === "sticker" || m.kind === "gif")
       ) {
-        await wa.sendMedia(jid, {
+        sent = await wa.sendMedia(jid, {
           kind: m.kind, buffer: m.buffer, mimetype: m.mimetype,
           fileName: m.fileName, caption: m.text || undefined, quotedStub: quoted,
         });
@@ -140,6 +141,9 @@ async function main(): Promise<void> {
         await tg.sendText(m.threadId, "That type can't be sent to WhatsApp from here — open WhatsApp to send it.");
         return;
       }
+      // Link TG->WA sends too, so a reply to a message Benson sent from
+      // Telegram can quote it on WhatsApp (previously only WA->TG was linked).
+      if (sent && sent.key.id) store.linkMessages({ jid, waId: sent.key.id, tgMsgId: m.tgMsgId, stub: sent });
       log(`TG->WA sent to ${jid} (${m.kind})`);
     } catch (e) {
       log(`TG->WA failed: ${(e as Error)?.message || String(e)}`);
