@@ -56,6 +56,15 @@ async function main(): Promise<void> {
     // Canonicalise: the same person may arrive under their LID or phone JID.
     const canonical = store.resolveJid(m.jid);
     if (m.altJid) store.addAlias(m.altJid, canonical);
+    // Dedup: Baileys re-delivers recent messages as 'notify' after a
+    // reconnect/sync (e.g. reopening WhatsApp), which would otherwise
+    // re-bridge them as duplicates in Telegram. The links table already
+    // holds every bridged message's WA id, so skip any id seen before.
+    const alreadyBridged = m.id ? store.tgMsgIdForWa(m.id) : null;
+    if (alreadyBridged !== null) {
+      log(`WA->TG duplicate skipped for ${canonical}: wa ${m.id} already bridged as tg ${alreadyBridged}`);
+      return;
+    }
     try {
       let threadId = store.jidToTopic(canonical);
       if (!threadId) {
