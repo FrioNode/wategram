@@ -7,6 +7,7 @@
 // (Bot API cannot list members, so the checks are count-based: the group
 // must have exactly 2 members, owner present, bot present.)
 import { Bot, InputFile } from "grammy";
+import * as fs from "node:fs";
 
 export type TgKind =
   | "text" | "photo" | "video" | "voice" | "audio" | "document" | "sticker" | "gif" | "unsupported";
@@ -34,7 +35,32 @@ export async function startTelegram(args: {
   onMessage: (m: TgIncoming) => void;
 }) {
   const { log, token, groupId, ownerId, onMessage } = args;
-  const bot = new Bot(token);
+  // botInfo is set explicitly so polling/handleUpdate never fails with
+  // "Bot not initialized" (Dec 10: the bot lost its init state and the
+  // bridge stopped sending/receiving until a restart). Values are from
+  // getMe for @wategrambot; if the token ever changes to a different bot,
+  // update these to that bot's getMe result.
+  const bot = new Bot(token, {
+    botInfo: {
+      id: 9262618329,
+      is_bot: true,
+      first_name: "Wategram",
+      username: "wategrambot",
+      active_usernames: ["wategrambot"],
+      can_join_groups: true,
+      can_read_all_group_messages: false,
+      supports_inline_queries: false,
+      needs_inline_query_location: false,
+      supports_guest_queries: false,
+      can_connect_to_business: false,
+      has_main_web_app: false,
+      has_topics_enabled: false,
+      has_topic_sidebar: false,
+      allows_users_to_create_topics: false,
+      can_manage_bots: false,
+      supports_join_request_queries: false,
+    },
+  });
   bot.catch((err) => {
     log("Telegram error: " + err.message);
   });
@@ -208,7 +234,113 @@ export async function startTelegram(args: {
     }
   });
 
-  void bot.start();
+  // ---- Supervised long polling (replaces bot.start()) ----
+  // grammY's built-in loop rethrows 401/409 out of bot.start() — an
+  // unhandled rejection that kills the whole bridge (Dec 8: a 409 from a
+  // second poller crashed the process) — and a hung long-poll stalls the
+  // loop silently with no error at all (Dec 9: polling dead, TG->WA sends
+  // stopped, queued updates only flushed after a manual restart). This
+  // loop owns polling so it heals itself instead:
+  // - every getUpdates round (even empty) refreshes a heartbeat file the
+  //   external watchdog reads, so a stall is visible within minutes;
+  // - each HTTP call has a client-side timeout, so a stalled long-poll can
+  //   never hang the loop forever;
+  // - 409 (second poller) / 401: alert the group once per episode, back
+  //   off, keep retrying — never crash the bridge, never drop queued
+  //   updates (no drop_pending_updates; offset resumes from the last
+  //   update id, same as stock grammY on a fresh boot).
+  const HEARTBEAT_FILE = "data/tg-poll-heartbeat.json";
+  let lastPollOk = Date.now();
+  let lastUpdateId = 0;
+  let lastPollError = "";
+  let pollAttempts = 0;
+  let alerted409 = false;
+
+  function writeHeartbeat(): void {
+    try {
+      fs.writeFileSync(
+        HEARTBEAT_FILE,
+        JSON.stringify({ lastPollOk, lastUpdateId, lastPollError, updatedAt: new Date().toISOString() }) + "\n",
+      );
+    } catch {
+      // Heartbeat is best-effort; the watchdog treats a missing/stale file as unhealthy.
+    }
+  }
+
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function alertPoller(msg: string): Promise<void> {
+    try {
+      await bot.api.sendMessage(groupId, `⚠️ wategram poller: ${msg}`);
+    } catch {
+      // Alert is best-effort; the log already has it.
+    }
+  }
+
+  // grammY 1.48 types the polling signal as abort-controller@3's
+  // AbortSignal; the global signal is runtime-compatible, so cast once here.
+  type PollSignal = Parameters<InstanceType<typeof Bot>["api"]["getUpdates"]>[1];
+
+  async function pollLoop(): Promise<void> {
+    let backoffMs = 3000;
+    for (;;) {
+      try {
+        const updates = await bot.api.getUpdates(
+          { offset: lastUpdateId + 1, timeout: 30 },
+          AbortSignal.timeout(45000) as unknown as PollSignal,
+        );
+        lastPollOk = Date.now();
+        lastPollError = "";
+        pollAttempts = 0;
+        backoffMs = 3000;
+        if (alerted409) {
+          alerted409 = false;
+          log("Telegram polling recovered after 409.");
+        }
+        writeHeartbeat();
+        for (const u of updates) {
+          lastUpdateId = Math.max(lastUpdateId, u.update_id);
+          await bot.handleUpdate(u);
+        }
+        writeHeartbeat();
+      } catch (e) {
+        const err = e as { error_code?: number; message?: string; parameters?: { retry_after?: number } };
+        const code = err?.error_code;
+        const msg = err?.message ?? String(e);
+        lastPollError = msg;
+        pollAttempts += 1;
+        writeHeartbeat();
+        if (code === 409) {
+          // Another getUpdates poller is running somewhere — a second
+          // wategram instance. Never crash on this; keep retrying with
+          // backoff and tell Benson once, so the duplicate gets found.
+          log(`Telegram polling conflict (409): another getUpdates poller is running. Retrying in ${backoffMs / 1000}s (attempt ${pollAttempts}).`);
+          if (!alerted409) {
+            alerted409 = true;
+            await alertPoller("conflict (409): another Telegram poller is running on this bot — a second wategram instance is polling somewhere. I keep retrying; please stop the duplicate.");
+          }
+        } else if (code === 401) {
+          log(`Telegram polling unauthorized (401): bad bot token. Retrying in ${backoffMs / 1000}s.`);
+        } else {
+          const wait =
+            code === 429 && err?.parameters?.retry_after
+              ? err.parameters.retry_after * 1000
+              : backoffMs;
+          log(`Telegram polling failed (${code ?? "network"}): ${msg}. Retrying in ${wait / 1000}s.`);
+          await sleep(wait);
+          backoffMs = Math.min(backoffMs * 2, 5 * 60 * 1000);
+          continue;
+        }
+        await sleep(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 5 * 60 * 1000);
+      }
+    }
+  }
+
+  writeHeartbeat();
+  void pollLoop();
 
   async function ensureTopic(_jid: string, name: string): Promise<number> {
     const topic = await bot.api.createForumTopic(groupId, cleanTopicName(name));
