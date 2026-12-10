@@ -65,6 +65,10 @@ async function main(): Promise<void> {
       log(`WA->TG duplicate skipped for ${canonical}: wa ${m.id} already bridged as tg ${alreadyBridged}`);
       return;
     }
+    // Polls are dropped silently: in a busy group they flood the topic
+    // with "open WhatsApp to view it" lines and the notice carries no
+    // usable info (no question/options). Read polls in WhatsApp.
+    if (m.kind === "poll") return;
     try {
       let threadId = store.jidToTopic(canonical);
       if (!threadId) {

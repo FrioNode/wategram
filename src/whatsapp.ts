@@ -150,7 +150,7 @@ function classify(m: WAMessageContent | undefined): WaKind {
   if (m.stickerMessage) return "sticker";
   if (m.contactMessage || m.contactsArrayMessage) return "contact";
   if (m.locationMessage || m.liveLocationMessage) return "location";
-  if (m.pollCreationMessage || m.pollUpdateMessage) return "poll";
+  if (m.pollCreationMessage || m.pollCreationMessageV2 || m.pollCreationMessageV3 || m.pollUpdateMessage) return "poll";
   if (m.reactionMessage) return "reaction";
   if (m.protocolMessage) return "unsupported";
   return "unsupported";
