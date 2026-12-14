@@ -87,18 +87,59 @@ async function main(): Promise<void> {
       }
       const replyTo = m.quotedWaId ? store.tgMsgIdForWa(m.quotedWaId) : null;
       const prefix = m.isGroup && m.senderName ? `${m.senderName}: ` : "";
+      const who = m.isGroup && m.senderName ? m.senderName : m.name;
+      // Telegram limits that used to silently drop media: caption 1024 chars,
+      // text 4096 chars, bot file upload ~50MB. Cap/split/notice instead of losing it.
+      const fullCaption = prefix + (m.text || "");
+      const caption = fullCaption.length > 1024 ? fullCaption.slice(0, 1021) + "…" : fullCaption;
+      const TG_FILE_LIMIT = 49 * 1024 * 1024;
+      const threadGone = (e: unknown) => String((e as Error)?.message || "").includes("message thread not found");
       let sent: { message_id: number } | null = null;
       try {
         if (m.kind === "text") {
-          sent = await tg.sendText(threadId, prefix + m.text, replyTo);
+          const body = prefix + m.text;
+          for (let i = 0; i < body.length; i += 4096) {
+            const s = await tg.sendText(threadId, body.slice(i, i + 4096), i === 0 ? replyTo : null);
+            if (i === 0) sent = s;
+          }
         } else if (m.kind === "image") {
-          sent = await tg.sendPhoto(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
+          try {
+            sent = await tg.sendPhoto(threadId, m.buffer as Buffer, caption, replyTo);
+          } catch (e) {
+            if (threadGone(e)) throw e;
+            // e.g. PHOTO_INVALID_DIMENSIONS — a document has no dimension limit.
+            log(`WA->TG photo rejected (${(e as Error)?.message}), sending as document.`);
+            sent = await tg.sendDocument(threadId, m.buffer as Buffer, m.fileName ?? "photo.jpg", caption, replyTo);
+          }
         } else if (m.kind === "video") {
-          sent = await tg.sendVideo(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
+          const buf = m.buffer as Buffer;
+          if (buf.length > TG_FILE_LIMIT) {
+            const mb = (buf.length / 1024 / 1024).toFixed(1);
+            sent = await tg.sendText(threadId, `📲 Video from ${who} (${mb} MB, too large for Telegram) — open WhatsApp to view it.`, replyTo);
+          } else {
+            try {
+              sent = await tg.sendVideo(threadId, buf, caption, replyTo);
+            } catch (e) {
+              if (threadGone(e)) throw e;
+              log(`WA->TG video rejected (${(e as Error)?.message}), sending as document.`);
+              sent = await tg.sendDocument(threadId, buf, m.fileName ?? "video.mp4", caption, replyTo);
+            }
+          }
         } else if (m.kind === "voice") {
-          sent = await tg.sendVoice(threadId, m.buffer as Buffer, prefix + (m.text || ""), replyTo);
+          try {
+            sent = await tg.sendVoice(threadId, m.buffer as Buffer, caption, replyTo);
+          } catch (e) {
+            if (threadGone(e)) throw e;
+            sent = await tg.sendDocument(threadId, m.buffer as Buffer, m.fileName ?? "voice.ogg", caption, replyTo);
+          }
         } else if (m.kind === "audio" || m.kind === "document") {
-          sent = await tg.sendDocument(threadId, m.buffer as Buffer, m.fileName ?? "file", prefix + (m.text || ""), replyTo);
+          const buf = m.buffer as Buffer;
+          if (buf.length > TG_FILE_LIMIT) {
+            const mb = (buf.length / 1024 / 1024).toFixed(1);
+            sent = await tg.sendText(threadId, `📲 ${m.kind === "audio" ? "Audio" : "File"} from ${who} (${mb} MB, too large for Telegram) — open WhatsApp to view it.`, replyTo);
+          } else {
+            sent = await tg.sendDocument(threadId, buf, m.fileName ?? "file", caption, replyTo);
+          }
         } else if (m.kind === "sticker") {
           try {
             sent = await tg.sendSticker(threadId, m.buffer as Buffer, replyTo);
@@ -109,14 +150,32 @@ async function main(): Promise<void> {
           // Calls, Status, polls, contacts, locations, disappearing... — his call:
           // don't bridge them, just say open WhatsApp.
           const label = m.unsupportedLabel || "Message";
-          sent = await tg.sendText(threadId, `📲 ${label} from ${m.isGroup && m.senderName ? m.senderName : m.name} — open WhatsApp to view it.`, replyTo);
+          sent = await tg.sendText(threadId, `📲 ${label} from ${who} — open WhatsApp to view it.`, replyTo);
+        }
+        // Caption was truncated to fit Telegram: post the full text so nothing is lost.
+        if (sent && m.kind !== "text" && fullCaption.length > 1024) {
+          try {
+            for (let i = 0; i < fullCaption.length; i += 4096) {
+              await tg.sendText(threadId, fullCaption.slice(i, i + 4096), null);
+            }
+          } catch (e) {
+            log(`WA->TG full-caption follow-up failed: ${(e as Error)?.message || String(e)}`);
+          }
         }
       } catch (e) {
         // Topic deleted in Telegram? Drop the mapping so it recreates next time.
-        if (String((e as Error)?.message || "").includes("message thread not found")) {
+        if (threadGone(e)) {
           store.dropTopic(threadId);
           log(`Topic ${threadId} gone, mapping dropped — will recreate on next message.`);
-        } else throw e;
+        } else {
+          // Never silently drop: tell Benson something arrived that couldn't bridge.
+          log(`WA->TG send failed for ${canonical} (${m.kind}): ${(e as Error)?.message || String(e)} — posting notice.`);
+          try {
+            sent = await tg.sendText(threadId, `📲 ${m.kind} from ${who} — couldn't bridge it, open WhatsApp to view it.`, replyTo);
+          } catch (e2) {
+            log(`WA->TG notice also failed for ${canonical}: ${(e2 as Error)?.message || String(e2)}`);
+          }
+        }
       }
       if (sent) store.linkMessages({ jid: canonical, waId: m.id, tgMsgId: sent.message_id, stub: m.stub });
     } catch (e) {
